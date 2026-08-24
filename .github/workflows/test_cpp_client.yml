@@ -6,6 +6,7 @@ name: C++ Client and ROS 2 C++ Node CI
     branches:
       - main
       - main_public
+      - main_enterprise
     paths:
       - ".github/workflows/test_cpp_client.yml"
       - "build_cpp_client.cmd"

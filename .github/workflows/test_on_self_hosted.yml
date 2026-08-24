@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - main_public
+      - main_enterprise
     paths:
       - ".github/workflows/test_on_self_hosted.yml"
       - "CMakeLists.txt"
@@ -37,7 +38,7 @@ permissions:
 jobs:
   build-and-test:
     if: |
-      (github.event.pull_request.base.ref == 'main' || github.event.pull_request.base.ref == 'main_public') &&
+      (github.event.pull_request.base.ref == 'main' || github.event.pull_request.base.ref == 'main_public' || github.event.pull_request.base.ref == 'main_enterprise') &&
       !github.event.pull_request.draft &&
       contains(github.event.pull_request.labels.*.name, 'run-self-hosted')
     runs-on: [self-hosted]

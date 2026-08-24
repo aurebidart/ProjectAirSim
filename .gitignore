@@ -388,7 +388,7 @@ env/
 
 venv
 
-# Public release tooling (not a build output).
+# Release tooling (not a build output).
 !/tools/release/
 !/tools/release/**
 /tools/release/**/__pycache__/

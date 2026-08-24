@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - main_public
+      - main_enterprise
     paths:
       - ".github/workflows/test_windows.yml"
       - "CMakeLists.txt"

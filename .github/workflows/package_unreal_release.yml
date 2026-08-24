@@ -1,0 +1,273 @@
+name: Package Unreal release
+
+"on":
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Repository containing the source main to build
+        required: true
+        default: iamaisim/ProjectAirSim-internal
+        type: string
+      source_ref:
+        description: Latest main branch to fetch and build
+        required: true
+        default: main_public
+        type: choice
+        options:
+          - main_public
+          - main_enterprise
+          - main
+      platform:
+        description: Runner platform to build
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
+      expected_ue_version:
+        description: Required Unreal Engine major.minor version
+        required: true
+        default: "5.2"
+        type: string
+  workflow_call:
+    inputs:
+      source_repository:
+        description: Repository containing the source main to build
+        required: false
+        default: iamaisim/ProjectAirSim-internal
+        type: string
+      source_ref:
+        description: Latest main branch to fetch and build
+        required: false
+        default: main_public
+        type: string
+      platform:
+        description: all, linux, or windows
+        required: false
+        default: all
+        type: string
+      expected_ue_version:
+        description: Required Unreal Engine major.minor version
+        required: false
+        default: "5.2"
+        type: string
+    secrets:
+      SOURCE_TOKEN:
+        description: Token with read access to source_repository
+        required: false
+      UE_ROOT_LINUX:
+        description: Optional UE_ROOT override for the Linux runner
+        required: false
+      UE_ROOT_WINDOWS:
+        description: Optional UE_ROOT override for the Windows runner
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unreal-release-${{ inputs.source_repository }}-${{ inputs.source_ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux plugin (${{ inputs.source_ref }})
+    if: inputs.platform == 'all' || inputs.platform == 'linux'
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out release orchestrator
+        uses: actions/checkout@v4
+        with:
+          repository: iamaisim/ProjectAirSim-internal
+          ref: ${{ github.workflow_sha }}
+          token: ${{ secrets.SOURCE_TOKEN || github.token }}
+          path: .release-orchestrator
+
+      - name: Check out requested repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN || github.token }}
+          fetch-depth: 0
+          path: source
+          submodules: recursive
+
+      - name: Refresh requested main
+        id: source
+        shell: bash
+        working-directory: source
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          case "$SOURCE_REF" in
+            main|main_public|main_enterprise) ;;
+            *) echo "Unsupported source ref: $SOURCE_REF" >&2; exit 1 ;;
+          esac
+          git fetch --force origin \
+            "+refs/heads/$SOURCE_REF:refs/remotes/origin/$SOURCE_REF"
+          git checkout --detach "refs/remotes/origin/$SOURCE_REF"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Configure Unreal Engine
+        shell: bash
+        env:
+          CONFIGURED_UE_ROOT: ${{ secrets.UE_ROOT_LINUX }}
+          EXPECTED_UE_VERSION: ${{ inputs.expected_ue_version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_UE_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid Unreal Engine version: $EXPECTED_UE_VERSION" >&2
+            exit 1
+          fi
+          if [[ -n "$CONFIGURED_UE_ROOT" ]]; then
+            echo "UE_ROOT=$CONFIGURED_UE_ROOT" >> "$GITHUB_ENV"
+          elif [[ -z "${UE_ROOT:-}" ]]; then
+            echo "UE_ROOT_LINUX is not set and the runner has no UE_ROOT." >&2
+            exit 1
+          fi
+
+      - name: Build plugin with build.sh
+        shell: bash
+        env:
+          RELEASE_ROOT: ${{ runner.temp }}/projectairsim-release-${{ github.run_id }}-linux
+          EXPECTED_UE_VERSION: ${{ inputs.expected_ue_version }}
+        run: |
+          rm -rf "$RELEASE_ROOT"
+          python3 .release-orchestrator/tools/release/package_projectairsim_plugins.py \
+            --repo-root source \
+            --output-dir "$RELEASE_ROOT/projectairsim_ue_plugin" \
+            --expected-ue-version "$EXPECTED_UE_VERSION"
+
+      - name: Create traceable archive
+        shell: bash
+        env:
+          RELEASE_ROOT: ${{ runner.temp }}/projectairsim-release-${{ github.run_id }}-linux
+          EXPECTED_UE_VERSION: ${{ inputs.expected_ue_version }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          mkdir -p "$RELEASE_ROOT/artifacts"
+          python3 .release-orchestrator/tools/release/create_release_archive.py \
+            --source-dir "$RELEASE_ROOT/projectairsim_ue_plugin" \
+            --output "$RELEASE_ROOT/artifacts/ProjectAirSim-$SOURCE_REF-UE$EXPECTED_UE_VERSION-Linux.zip" \
+            --source-tag "$SOURCE_REF" \
+            --source-sha "$SOURCE_SHA" \
+            --component ProjectAirSimPlugins \
+            --platform Linux \
+            --unreal-version "$EXPECTED_UE_VERSION" \
+            --required-name ProjectAirSim.uplugin \
+            --required-name Drone.uplugin \
+            --required-name Rover.uplugin
+
+      - name: Upload Linux release
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectAirSim-${{ inputs.source_ref }}-UE${{ inputs.expected_ue_version }}-Linux
+          path: ${{ runner.temp }}/projectairsim-release-${{ github.run_id }}-linux/artifacts/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows plugin (${{ inputs.source_ref }})
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out release orchestrator
+        uses: actions/checkout@v4
+        with:
+          repository: iamaisim/ProjectAirSim-internal
+          ref: ${{ github.workflow_sha }}
+          token: ${{ secrets.SOURCE_TOKEN || github.token }}
+          path: .release-orchestrator
+
+      - name: Check out requested repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN || github.token }}
+          fetch-depth: 0
+          path: source
+          submodules: recursive
+
+      - name: Refresh requested main
+        id: source
+        shell: pwsh
+        working-directory: source
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          if ($env:SOURCE_REF -notin @("main", "main_public", "main_enterprise")) {
+            throw "Unsupported source ref: $env:SOURCE_REF"
+          }
+          git fetch --force origin "+refs/heads/$env:SOURCE_REF`:refs/remotes/origin/$env:SOURCE_REF"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach "refs/remotes/origin/$env:SOURCE_REF"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+      - name: Configure Unreal Engine
+        shell: pwsh
+        env:
+          CONFIGURED_UE_ROOT: ${{ secrets.UE_ROOT_WINDOWS }}
+          EXPECTED_UE_VERSION: ${{ inputs.expected_ue_version }}
+        run: |
+          if ($env:EXPECTED_UE_VERSION -notmatch '^\d+\.\d+$') {
+            throw "Invalid Unreal Engine version: $env:EXPECTED_UE_VERSION"
+          }
+          if ($env:CONFIGURED_UE_ROOT) {
+            "UE_ROOT=$env:CONFIGURED_UE_ROOT" >> $env:GITHUB_ENV
+          } elseif (-not $env:UE_ROOT) {
+            throw "UE_ROOT_WINDOWS is not set and the runner has no UE_ROOT."
+          }
+
+      - name: Build plugin with build.cmd
+        shell: pwsh
+        env:
+          RELEASE_ROOT: ${{ runner.temp }}/projectairsim-release-${{ github.run_id }}-windows
+          EXPECTED_UE_VERSION: ${{ inputs.expected_ue_version }}
+        run: |
+          if (Test-Path $env:RELEASE_ROOT) {
+            Remove-Item -Recurse -Force $env:RELEASE_ROOT
+          }
+          python .release-orchestrator/tools/release/package_projectairsim_plugins.py `
+            --repo-root source `
+            --output-dir "$env:RELEASE_ROOT/projectairsim_ue_plugin" `
+            --expected-ue-version "$env:EXPECTED_UE_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create traceable archive
+        shell: pwsh
+        env:
+          RELEASE_ROOT: ${{ runner.temp }}/projectairsim-release-${{ github.run_id }}-windows
+          EXPECTED_UE_VERSION: ${{ inputs.expected_ue_version }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          New-Item -ItemType Directory -Force "$env:RELEASE_ROOT/artifacts" | Out-Null
+          python .release-orchestrator/tools/release/create_release_archive.py `
+            --source-dir "$env:RELEASE_ROOT/projectairsim_ue_plugin" `
+            --output "${env:RELEASE_ROOT}/artifacts/ProjectAirSim-${env:SOURCE_REF}-UE${env:EXPECTED_UE_VERSION}-Win64.zip" `
+            --source-tag "$env:SOURCE_REF" `
+            --source-sha "$env:SOURCE_SHA" `
+            --component ProjectAirSimPlugins `
+            --platform Win64 `
+            --unreal-version "$env:EXPECTED_UE_VERSION" `
+            --required-name ProjectAirSim.uplugin `
+            --required-name Drone.uplugin `
+            --required-name Rover.uplugin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows release
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectAirSim-${{ inputs.source_ref }}-UE${{ inputs.expected_ue_version }}-Win64
+          path: ${{ runner.temp }}/projectairsim-release-${{ github.run_id }}-windows/artifacts/*
+          if-no-files-found: error

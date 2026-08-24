@@ -11,7 +11,7 @@ on:
       - "client/python/projectairsim/docs/**"
       - "client/python/projectairsim/src/**"
   pull_request:
-    branches: [main, main_public]
+    branches: [main, main_public, main_enterprise]
     paths:
       - ".github/workflows/sphinx-docs.yml"
       - "README.md"
